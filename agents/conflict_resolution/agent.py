@@ -45,6 +45,9 @@ from core.exceptions import (
     APIError,
     ErrorSeverity
 )
+from guardrails.output_validator import validate_resolved_article
+from guardrails.validation_rules import get_default_config,  ValidationRuleConfig
+
 
 class HybridConflictResolutionAgent():
     """
@@ -55,7 +58,8 @@ class HybridConflictResolutionAgent():
                  config: ConflictResolutionConfig, 
                  logger: logging.Logger, 
                  llm_service: LLMService,
-                 brave_search_service: Optional[BraveSearchService] = None):
+                 brave_search_service: Optional[BraveSearchService] = None,
+                 validation_config: Optional[ValidationRuleConfig] = None):
         """
         Initializes the HybridConflictResolutionAgent with enhanced search capabilities.
         """
@@ -113,6 +117,8 @@ class HybridConflictResolutionAgent():
                     self.brave_search_service = None
 
         self.logger.info(f"Enhanced HybridConflictResolutionAgent initialized with reasoning={self.cr_config.enable_reasoning}, enhanced_search={self.cr_config.enable_external_search}")
+        self.validation_config = validation_config or get_default_config()
+        self.logger.info("✅ Output validation configured for conflict resolution")
 
     def process_article_for_conflict(self, article: ClassifiedArticleResult) -> ResolvedArticleResult:
         """
@@ -122,7 +128,7 @@ class HybridConflictResolutionAgent():
         is_valid, error_msg = self._validate_article_data(article)
         if not is_valid:
             self.logger.error(error_msg)
-            return self._create_resolved_article(
+            return self._create_and_validate_resolved_article(
                 classified_article=article,
                 resolution_method=ResolutionMethod.HUMAN_REVIEW_REQUIRED,
                 resolution_details={
@@ -143,14 +149,14 @@ class HybridConflictResolutionAgent():
                 if self.cr_config.enable_external_search and self.brave_search_service:
                     search_validation = self._validate_with_external_search(article, llm_1)
                     if search_validation["validation_successful"]:
-                        return self._create_resolved_article(
+                        return self._create_and_validate_resolved_article(
                             classified_article=article,
                             resolution_method=ResolutionMethod.EXTERNAL_VALIDATION,
                             resolution_details=search_validation
                         )
                 
                 self.logger.debug(f"Low confidence agreement for '{article.article_title}'. Flagging for human review.")
-                return self._create_resolved_article(
+                return self._create_and_validate_resolved_article(
                     classified_article=article,
                     resolution_method=ResolutionMethod.HUMAN_REVIEW_REQUIRED,
                     resolution_details={
@@ -159,11 +165,14 @@ class HybridConflictResolutionAgent():
                     }
                 )
             else:
-                return self._create_resolved_article(classified_article=article, resolution_method=ResolutionMethod.NO_CONFLICT)
+                return self._create_and_validate_resolved_article(
+                    classified_article=article, 
+                    resolution_method=ResolutionMethod.NO_CONFLICT
+                )
 
         # From here, we know there's a conflict
         if llm_2 is None:
-            return self._create_resolved_article(
+            return self._create_and_validate_resolved_article(
                 classified_article=article,
                 resolution_method=ResolutionMethod.HUMAN_REVIEW_REQUIRED,
                 resolution_details={
@@ -180,7 +189,7 @@ class HybridConflictResolutionAgent():
         # Layer 1: Critical conflict escalation
         if conflict_severity == ConflictSeverity.CRITICAL and self.cr_config.escalate_critical:
             self.logger.debug(f"Critical conflict (Perpetrator vs Victim) for '{article.article_title}'. Flagging for human review.")
-            return self._create_resolved_article(
+            return self._create_and_validate_resolved_article(
                 classified_article=article,
                 resolution_method=ResolutionMethod.HUMAN_REVIEW_REQUIRED,
                 resolution_details={
@@ -193,7 +202,7 @@ class HybridConflictResolutionAgent():
         resolved_by_rules_data = self._resolve_by_rules(llm_1, llm_2, involvement_diff, category_diff)
         if resolved_by_rules_data["resolved_successfully"]:
             self.logger.debug(f"Conflict for '{article.article_title}' resolved by rule-based approach.")
-            return self._create_resolved_article(
+            return self._create_and_validate_resolved_article(
                 classified_article=article,
                 resolution_method=ResolutionMethod.CONFIDENCE_BASED,
                 resolution_details=resolved_by_rules_data
@@ -209,7 +218,7 @@ class HybridConflictResolutionAgent():
                     resolution_result = self._resolve_with_external_context(article, llm_1, llm_2, external_context)
                     if resolution_result["resolved_successfully"]:
                         self.logger.debug(f"External context resolved conflict for '{article.article_title}'.")
-                        return self._create_resolved_article(
+                        return self._create_and_validate_resolved_article(
                             classified_article=article,
                             resolution_method=ResolutionMethod.EXTERNAL_CONTEXT_ANALYSIS,
                             resolution_details=resolution_result
@@ -233,7 +242,7 @@ class HybridConflictResolutionAgent():
 
                 if resolution_confidence >= self.cr_config.llm_arbitration_min_confidence:
                     self.logger.debug(f"Enhanced LLM arbitration resolved conflict for '{article.article_title}' with confidence {resolution_confidence}.")
-                    return self._create_resolved_article(
+                    return self._create_and_validate_resolved_article(
                         classified_article=article,
                         resolution_method=ResolutionMethod.REASONING_ARBITRATION,
                         resolution_details={
@@ -251,7 +260,7 @@ class HybridConflictResolutionAgent():
 
         # Layer 5: Final fallback with rich context
         self.logger.debug(f"All automated resolution failed for '{article.article_title}'. Providing rich context for human review.")
-        return self._create_resolved_article(
+        return self._create_and_validate_resolved_article(
             classified_article=article,
             resolution_method=ResolutionMethod.HUMAN_REVIEW_REQUIRED,
             resolution_details={
@@ -262,6 +271,58 @@ class HybridConflictResolutionAgent():
                 "rule_analysis": resolved_by_rules_data
             }
         )
+    def _create_and_validate_resolved_article(
+        self,
+        classified_article: ClassifiedArticleResult,
+        resolution_method: ResolutionMethod,
+        resolution_details: Optional[dict] = None
+    ) -> ResolvedArticleResult:
+        """
+        Creates a resolved article and validates it before returning.
+        
+        This combines creation and validation in one step to ensure all
+        resolved articles are validated consistently.
+        """
+        # Create the resolved article
+        resolved_article = self._create_resolved_article(
+            classified_article=classified_article,
+            resolution_method=resolution_method,
+            resolution_details=resolution_details
+        )
+        
+        # Validate it
+        try:
+            validation_result = validate_resolved_article(
+                resolved_article,
+                expected_entity_name=classified_article.entity_name,
+                config=self.validation_config
+            )
+            
+            # Log validation issues
+            if not validation_result.is_valid:
+                self.logger.warning(
+                    f"⚠️ Resolved article validation failed for '{classified_article.article_title}': "
+                    f"{len(validation_result.issues)} issues found"
+                )
+                for issue in validation_result.issues:
+                    if issue.severity.value in ['critical', 'high']:
+                        self.logger.warning(f"  [{issue.severity.value.upper()}] {issue.message}")
+            
+            # If validation requires human review, ensure the flag is set
+            if validation_result.requires_human_review:
+                self.logger.info(
+                    f"👁️ Validation flagged '{classified_article.article_title}' for human review: "
+                    f"{validation_result.review_reason}"
+                )
+                # Always set if validation requires it (override any previous value)
+                resolved_article.requires_further_human_review = True
+                if validation_result.review_reason:
+                    resolved_article.further_review_reason = validation_result.review_reason
+                    
+        except Exception as e:
+            self.logger.error(f"Validation error for '{classified_article.article_title}': {e}")
+        
+        return resolved_article
 
     def _get_external_context(self, article: ClassifiedArticleResult) -> Optional[Dict]:
         """
@@ -587,55 +648,63 @@ class HybridConflictResolutionAgent():
 
         # THIS IS THE "NEW WAY" 
     def _create_resolved_article(self, classified_article: ClassifiedArticleResult, 
-                                resolution_method: ResolutionMethod,
-                                resolution_details: Optional[Dict] = None) -> ResolvedArticleResult:
-        """
-        Create a ResolvedArticleResult using the dataclass factory method.
-        
-        This method now correctly combines the resolution details and method
-        into a single dictionary to match the new from_resolution signature.
-        """
-        # Create the resolution_data dictionary from the method's parameters.
-        resolution_data = {}
-        if resolution_details:
-            resolution_data.update(resolution_details)
-        
-        # Add the resolution method to the dictionary.
-        resolution_data['resolution_method'] = resolution_method.value
-        
-        # We must also ensure the final classifications are in the dictionary
-        # if they are not already. This is a best practice.
-        if 'final_entity_involvement' not in resolution_data:
-            # Example: if no conflict, use the primary classification
-            resolution_data['final_entity_involvement'] = classified_article.primary_involvement.value
-            resolution_data['final_adverse_category'] = classified_article.primary_category.value
-            resolution_data['final_overall_confidence'] = classified_article.average_involvement_confidence
-        
-        # 🔥 FIX: Add the missing is_deemed_adverse logic 🔥
-        if 'is_deemed_adverse' not in resolution_data:
-            final_category = AdverseMediaCategory(resolution_data['final_adverse_category'])
-            final_involvement = EntityInvolvementType(resolution_data['final_entity_involvement'])
+                                    resolution_method: ResolutionMethod,
+                                    resolution_details: Optional[Dict] = None) -> ResolvedArticleResult:
+            """
+            Create a ResolvedArticleResult using the dataclass factory method.
             
-            # Define what makes something adverse based on your actual enum values
-            adverse_categories = {
-                AdverseMediaCategory.FRAUD_FINANCIAL_CRIME,
-                AdverseMediaCategory.CORRUPTION_BRIBERY,
-                AdverseMediaCategory.ORGANIZED_CRIME,
-                AdverseMediaCategory.TERRORISM_EXTREMISM,
-                AdverseMediaCategory.SANCTIONS_EVASION,
-                AdverseMediaCategory.OTHER_SERIOUS_CRIMES
-            }
+            This method now correctly combines the resolution details and method
+            into a single dictionary to match the new from_resolution signature.
+            """
+            # Create the resolution_data dictionary from the method's parameters.
+            resolution_data = {}
+            if resolution_details:
+                resolution_data.update(resolution_details)
             
-            # Something is adverse if:
-            # 1. Entity is a PERPETRATOR in any adverse category, OR
-            # 2. Entity is involved in any adverse category (even as victim)
-            resolution_data['is_deemed_adverse'] = (
-                final_involvement == EntityInvolvementType.PERPETRATOR or
-                (final_category in adverse_categories and final_involvement != EntityInvolvementType.NEUTRAL)
+            # Add the resolution method to the dictionary.
+            resolution_data['resolution_method'] = resolution_method.value
+            
+            # We must also ensure the final classifications are in the dictionary
+            # if they are not already. This is a best practice.
+            if 'final_entity_involvement' not in resolution_data:
+                # Example: if no conflict, use the primary classification
+                resolution_data['final_entity_involvement'] = classified_article.primary_involvement.value
+                resolution_data['final_adverse_category'] = classified_article.primary_category.value
+                resolution_data['final_overall_confidence'] = classified_article.average_involvement_confidence
+            
+            # 🔥 FIX: Add the missing is_deemed_adverse logic 🔥
+            if 'is_deemed_adverse' not in resolution_data:
+                final_category = AdverseMediaCategory(resolution_data['final_adverse_category'])
+                final_involvement = EntityInvolvementType(resolution_data['final_entity_involvement'])
+                
+                # Define what makes something adverse based on your actual enum values
+                adverse_categories = {
+                    AdverseMediaCategory.FRAUD_FINANCIAL_CRIME,
+                    AdverseMediaCategory.CORRUPTION_BRIBERY,
+                    AdverseMediaCategory.ORGANIZED_CRIME,
+                    AdverseMediaCategory.TERRORISM_EXTREMISM,
+                    AdverseMediaCategory.SANCTIONS_EVASION,
+                    AdverseMediaCategory.OTHER_SERIOUS_CRIMES
+                }
+                
+                # Something is adverse if:
+                # 1. Entity is a PERPETRATOR in any adverse category, OR
+                # 2. Entity is involved in any adverse category (even as victim)
+                resolution_data['is_deemed_adverse'] = (
+                    final_involvement == EntityInvolvementType.PERPETRATOR or
+                    (final_category in adverse_categories and final_involvement != EntityInvolvementType.NEUTRAL)
+                )
+            
+            # 🔥 NEW FIX: Map "reason" to "further_review_reason" for human review cases
+            if resolution_method == ResolutionMethod.HUMAN_REVIEW_REQUIRED:
+                if 'further_review_reason' not in resolution_data and 'reason' in resolution_data:
+                    resolution_data['further_review_reason'] = resolution_data['reason']
+                
+                # Ensure requires_further_human_review is set to True
+                resolution_data['requires_further_human_review'] = True
+            
+            # Now, call the factory method with the new, correct signature.
+            return ResolvedArticleResult.from_resolution(
+                classified_article=classified_article,
+                resolution_data=resolution_data
             )
-        
-        # Now, call the factory method with the new, correct signature.
-        return ResolvedArticleResult.from_resolution(
-            classified_article=classified_article,
-            resolution_data=resolution_data
-        )

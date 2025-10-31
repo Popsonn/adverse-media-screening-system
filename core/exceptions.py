@@ -12,10 +12,10 @@ from enum import Enum
 
 class ErrorSeverity(Enum):
     """Severity levels for errors."""
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-    CRITICAL = "critical"
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+    CRITICAL = "CRITICAL"
 
 
 class BaseAdverseMediaException(Exception):

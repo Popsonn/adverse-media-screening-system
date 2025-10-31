@@ -22,6 +22,7 @@ class AdverseMediaCategory(Enum):
     Defines the categories of adverse media events, aligned with FATF taxonomy.
     The values match the Literal strings used in ClassifyArticleCategory DSPy Signature.
     """
+    NOT_ADVERSE = "Not Adverse Media" 
     FRAUD_FINANCIAL_CRIME = "Fraud & Financial Crime"
     CORRUPTION_BRIBERY = "Corruption & Bribery"
     ORGANIZED_CRIME = "Organized Crime"

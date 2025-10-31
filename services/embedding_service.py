@@ -167,16 +167,6 @@ class EmbeddingService:
 
     # Optional: Add smart truncation as separate utility
     def smart_truncate_text(self, text: str, limit: int = 300) -> str:
-        """
-        Truncate text intelligently at sentence or word boundaries.
-        
-        Args:
-            text: Text to truncate
-            limit: Character limit
-            
-        Returns:
-            Truncated text
-        """
         if len(text) <= limit:
             return text
         
@@ -184,17 +174,16 @@ class EmbeddingService:
         
         # Try to end at sentence boundary first
         last_period = truncated.rfind('.')
-        if last_period > limit * 0.7:  # If period is in last 30%
+        if last_period > 0:  # Any period found? Use it!
             return truncated[:last_period + 1]
         
         # Fall back to word boundary
         last_space = truncated.rfind(' ')
-        if last_space > limit * 0.8:  # If space is in last 20%
+        if last_space > 0:  # Any space found? Use it!
             return truncated[:last_space]
         
         # Last resort: character truncation
         return truncated
-        
 # Convenience functions for backward compatibility
 def get_sentence_model(model_name: str = "all-MiniLM-L6-v2") -> SentenceTransformer:
     """Legacy function wrapper for backward compatibility"""

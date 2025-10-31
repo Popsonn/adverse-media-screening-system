@@ -7,6 +7,10 @@ from bs4 import BeautifulSoup
 import time
 from models.search import SearchResult
 from core.exceptions import SearchError, ErrorSeverity
+from guardrails.rate_limiter import get_limiter
+
+# Initialize rate limiter
+_rate_limiter = get_limiter()
 
 class BraveSearchService:
     """Enhanced service for performing web searches using Brave Search API with content extraction"""
@@ -38,6 +42,8 @@ class BraveSearchService:
 
     def search(self, query: str, count: int = 5) -> List[SearchResult]:
         """Perform web search and return SearchResult objects"""
+
+        query = query.strip() if query else ""
         if not query:
             if self.logger:
                 self.logger.warning("Empty search query provided. Skipping search.")
@@ -51,12 +57,14 @@ class BraveSearchService:
             "country": "US",
             "safesearch": "moderate"
         }
-
         try:
             if self.logger:
                 self.logger.debug(f"Performing Brave Search for query: '{query}'")
-            response = requests.get(self.endpoint, headers=self.headers, params=params, timeout=10)
-            response.raise_for_status()
+            
+            # Rate-limited Brave API call
+            with _rate_limiter.limit('brave', timeout=30):
+                response = requests.get(self.endpoint, headers=self.headers, params=params, timeout=10)
+                response.raise_for_status() 
             
             data = response.json()
             results = []
@@ -118,12 +126,26 @@ class BraveSearchService:
                 context={"api_endpoint": self.endpoint}
             ) from e
 
+    #def _extract_domain(self, url: str) -> str:
+        #"""Extract domain from URL"""
+        #try:
+            #parsed = urlparse(url)
+            #return parsed.netloc
+        #except:
+            #return "unknown"
+        
     def _extract_domain(self, url: str) -> str:
         """Extract domain from URL"""
         try:
             parsed = urlparse(url)
-            return parsed.netloc
-        except:
+            domain = parsed.netloc
+            
+            # If netloc is empty or scheme is not valid, URL is invalid
+            if not domain or parsed.scheme not in {'http', 'https', 'ftp', 'ftps'}:
+                return "unknown"
+                
+            return domain
+        except Exception:
             return "unknown"
 
     def _extract_content(self, url: str) -> str:

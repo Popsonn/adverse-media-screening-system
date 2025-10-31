@@ -184,7 +184,8 @@ class SearchStrategyAgent(BaseAgent):
         self._update_agent_status(state, f"Starting search for entity: {entity_name}")
 
         while attempt < self.max_attempts:
-            self._update_agent_status(state, f"Attempt {attempt+1} with strategy: {strategy.name}")
+            attempt += 1 
+            self._update_agent_status(state, f"Attempt {attempt} with strategy: {strategy.name}")
             
             try:
                 # Build query for current strategy
@@ -232,15 +233,13 @@ class SearchStrategyAgent(BaseAgent):
             except Exception as e:
                 # Handle errors in individual search attempts
                 error = SearchError(
-                    f"Error in search attempt {attempt + 1} with strategy {strategy.name}: {e}",
+                    f"Error in search attempt {attempt} with strategy {strategy.name}: {e}",
                     agent_name=self.agent_name,
                     severity=ErrorSeverity.MEDIUM,
-                    context={"attempt": attempt + 1, "strategy": strategy.name, "entity": entity_name}
+                    context={"attempt": attempt, "strategy": strategy.name, "entity": entity_name}
                 )
                 self._handle_error(state, error)
             
-            # Always move to next attempt/strategy
-            attempt += 1
             strategy = self._next_strategy(strategy)
             if attempt < self.max_attempts:
                 time.sleep(1)  # Brief pause between attempts

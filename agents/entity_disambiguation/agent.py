@@ -175,6 +175,9 @@ class EntityDisambiguationAgent(BaseDSPyAgent):
                 scored_candidates = self._apply_context_penalties(scored_candidates, context)
                 self._update_agent_status(state, "Context penalties applied.")
 
+                scored_candidates = self._consolidate_same_entities(scored_candidates)
+                self._update_agent_status(state, "Duplicate entities consolidated.")
+
             # Step 4: Apply decision logic
                 result = self._make_decision(scored_candidates, state.entity_name, context)
 
@@ -1171,19 +1174,36 @@ class EntityDisambiguationAgent(BaseDSPyAgent):
                     reasoning=f"High confidence match: {top_candidate.confidence_score:.3f}"
                 )
         
-        # Case 2: Multiple high confidence matches (conflict)
+        # Case 2: Multiple high confidence matches (conflict) - BUT CHECK IF SAME ENTITY
         high_conf_candidates = [c for c in candidates if c.confidence_score >= self.confidence_threshold]
         if len(high_conf_candidates) >= 2:
             confidence_gap = candidates[0].confidence_score - candidates[1].confidence_score
-            if confidence_gap < 0.05:  # Very close scores
+            
+            # ✅ NEW: Check if top 2 candidates are the same entity
+            top_two_same_entity = (
+                candidates[0].name.lower().strip() == candidates[1].name.lower().strip()
+            )
+            
+            if confidence_gap < 0.05 and not top_two_same_entity:  # ✅ Added name check
+                # Only flag as ambiguous if they're DIFFERENT entities with similar scores
                 return DisambiguationResult(
                     status="needs_review",
                     all_candidates=candidates,
                     confidence_score=top_candidate.confidence_score,
                     reasoning="Multiple high-confidence matches found",
-                    review_reason=f"Top 2 candidates have similar confidence: {candidates[0].confidence_score:.3f} vs {candidates[1].confidence_score:.3f}"
+                    review_reason=f"Top 2 DIFFERENT candidates have similar confidence: {candidates[0].confidence_score:.3f} vs {candidates[1].confidence_score:.3f}"
                 )
-        
+            elif confidence_gap < 0.05 and top_two_same_entity:
+                # ✅ NEW: Same entity from different sources - accept the top one
+                self.logger.info(f"✅ Top 2 candidates are same entity ('{candidates[0].name}') from different sources - accepting top match")
+                return DisambiguationResult(
+                    status="resolved",
+                    resolved_entity=top_candidate,
+                    all_candidates=candidates,
+                    confidence_score=top_candidate.confidence_score,
+                    reasoning=f"Same entity confirmed across multiple sources: {top_candidate.confidence_score:.3f}"
+                )
+            
         # Case 3: MEDIUM CONFIDENCE with RICH CONTEXT - Accept (now uses full context richness)
         if top_candidate.confidence_score >= self.confidence_threshold and context_richness >= 3:
             return DisambiguationResult(

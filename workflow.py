@@ -9,6 +9,10 @@ from agents.conflict_resolution.agent_wrapper import create_conflict_resolution_
 from core.exceptions import ErrorSeverity 
 from services.brave_search_service import BraveSearchService
 from datetime import datetime
+# ADD THESE LINES after line 10 (after the datetime import)
+from core.state import AdverseMediaState, AgentResult, AgentStatus, AgentLogEntry, AgentErrorEntry
+from models.entity import EntityCandidate, DisambiguationResult
+from models.search import SearchResult
 
 # IMPORT THE SPECIFIC CONFIG CLASSES
 from config.settings import (
@@ -289,7 +293,6 @@ def create_entity_disambiguation_wrapper(entity_agent, logger):
             # Convert dict to AdverseMediaState object
             from core.state import AdverseMediaState, AgentResult, AgentStatus
             from models.entity import EntityCandidate, DisambiguationResult
-            from datetime import datetime
             
             state_obj = AdverseMediaState(
                 entity_name=state_dict.get('entity_name', ''),
@@ -497,7 +500,6 @@ def create_search_agent_wrapper(search_agent, logger):
             from core.state import AdverseMediaState, AgentResult, AgentStatus
             from models.entity import EntityCandidate, DisambiguationResult
             from models.search import SearchResult
-            from datetime import datetime
             
             state_obj = AdverseMediaState(
                 entity_name=state_dict.get('entity_name', ''),

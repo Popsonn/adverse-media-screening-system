@@ -451,6 +451,184 @@ class AdverseMediaState:
             "skip_to_final_report": self.skip_to_final_report,
         }
     
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> 'AdverseMediaState':
+        """Reconstruct AdverseMediaState from dictionary"""
+        # Create base state object
+        state = cls(
+            workflow_id=data.get('workflow_id', str(uuid.uuid4())),
+            entity_name=data.get('entity_name', ''),
+            user_input=data.get('user_input', '')
+        )
+        
+        # Restore simple fields
+        if 'status' in data:
+            state.status = ProcessingStatus(data['status']) if isinstance(data['status'], str) else data['status']
+        
+        # Restore datetime fields
+        for dt_field in ['created_at', 'updated_at', 'processing_start_time', 'processing_end_time']:
+            if data.get(dt_field):
+                try:
+                    setattr(state, dt_field, datetime.fromisoformat(data[dt_field]) if isinstance(data[dt_field], str) else data[dt_field])
+                except:
+                    pass
+        
+        # Restore entity disambiguation
+        state.disambiguation_confidence = data.get('disambiguation_confidence', 0.0)
+        if data.get('resolved_entity') and isinstance(data['resolved_entity'], dict):
+            state.resolved_entity = EntityCandidate.from_dict(data['resolved_entity'])
+        
+        if data.get('all_candidates'):
+            state.all_candidates = [
+                EntityCandidate.from_dict(c) if isinstance(c, dict) else c 
+                for c in data['all_candidates']
+            ]
+        
+        if data.get('disambiguation_result') and isinstance(data['disambiguation_result'], dict):
+            state.disambiguation_result = DisambiguationResult.from_dict(data['disambiguation_result'])
+        
+        # Restore search results
+        if data.get('raw_search_results'):
+            state.raw_search_results = [
+                SearchResult.from_dict(r) if isinstance(r, dict) else r 
+                for r in data['raw_search_results']
+            ]
+        
+        if data.get('filtered_search_results'):
+            state.filtered_search_results = [
+                SearchResult.from_dict(r) if isinstance(r, dict) else r 
+                for r in data['filtered_search_results']
+            ]
+        
+        state.search_quality_metrics = data.get('search_quality_metrics', {})
+        state.user_context = data.get('user_context')
+        state.strategies_attempted = data.get('strategies_attempted', [])
+        
+        # Restore classification results
+        if data.get('classified_articles'):
+            state.classified_articles = [
+                ClassifiedArticleResult.from_dict(a) if isinstance(a, dict) else a 
+                for a in data['classified_articles']
+            ]
+        
+        state.classification_metrics = data.get('classification_metrics', {})
+        state.classification_errors = data.get('classification_errors', 0)
+        
+        # Restore conflict resolution
+        if data.get('resolved_articles'):
+            state.resolved_articles = [
+                ResolvedArticleResult.from_dict(a) if isinstance(a, dict) else a 
+                for a in data['resolved_articles']
+            ]
+        
+        state.conflict_resolution_summary = data.get('conflict_resolution_summary', {})
+        state.conflict_resolution_error = data.get('conflict_resolution_error')
+        
+        # Restore agent execution tracking
+        agent_results_dict = data.get('agent_results', {})
+        if agent_results_dict:
+            state.agent_results = {}
+            for agent_name, result_data in agent_results_dict.items():
+                if isinstance(result_data, dict):
+                    try:
+                        start_time = None
+                        if result_data.get('start_time'):
+                            start_time = datetime.fromisoformat(result_data['start_time']) if isinstance(result_data['start_time'], str) else result_data['start_time']
+                        
+                        end_time = None
+                        if result_data.get('end_time'):
+                            end_time = datetime.fromisoformat(result_data['end_time']) if isinstance(result_data['end_time'], str) else result_data['end_time']
+                        
+                        agent_result = AgentResult(
+                            agent_name=result_data.get('agent_name', agent_name),
+                            status=AgentStatus(result_data.get('status', 'pending')),
+                            start_time=start_time,
+                            end_time=end_time,
+                            error=result_data.get('error'),
+                            metrics=result_data.get('metrics'),
+                            output_data=result_data.get('output_data'),
+                            retry_count=result_data.get('retry_count', 0)
+                        )
+                        state.agent_results[agent_name] = agent_result
+                    except Exception as e:
+                        # Fallback to basic agent result
+                        state.agent_results[agent_name] = AgentResult(
+                            agent_name=agent_name,
+                            status=AgentStatus.PENDING
+                        )
+        
+        state.execution_order = data.get('execution_order', [])
+        state.current_agent = data.get('current_agent')
+        state.completed_agents = set(data.get('completed_agents', []))
+        
+        # Restore logs and errors
+        state.logs = data.get('logs', [])
+        
+        agent_logs_list = data.get('agent_logs', [])
+        if agent_logs_list:
+            state.agent_logs = []
+            for log_data in agent_logs_list:
+                if isinstance(log_data, dict):
+                    try:
+                        timestamp = log_data.get('timestamp')
+                        if isinstance(timestamp, str):
+                            timestamp = datetime.fromisoformat(timestamp)
+                        elif timestamp is None:
+                            timestamp = datetime.now()
+                        
+                        log_entry = AgentLogEntry(
+                            agent_name=log_data.get('agent_name', ''),
+                            message=log_data.get('message', ''),
+                            timestamp=timestamp,
+                            level=log_data.get('level', 'INFO'),
+                            context=log_data.get('context', {})
+                        )
+                        state.agent_logs.append(log_entry)
+                    except:
+                        pass
+        
+        agent_errors_list = data.get('agent_errors', [])
+        if agent_errors_list:
+            state.agent_errors = []
+            for error_data in agent_errors_list:
+                if isinstance(error_data, dict):
+                    try:
+                        timestamp = error_data.get('timestamp')
+                        if isinstance(timestamp, str):
+                            timestamp = datetime.fromisoformat(timestamp)
+                        elif timestamp is None:
+                            timestamp = datetime.now()
+                        
+                        error_msg = error_data.get('message', 'Unknown error')
+                        severity_str = error_data.get('severity', 'UNKNOWN')
+                        try:
+                            severity = ErrorSeverity(severity_str.lower()) if hasattr(ErrorSeverity, severity_str.upper()) else ErrorSeverity.UNKNOWN
+                        except:
+                            severity = ErrorSeverity.UNKNOWN
+                        
+                        base_error = BaseAdverseMediaException(error_msg, severity)
+                        
+                        error_entry = AgentErrorEntry(
+                            agent_name=error_data.get('agent_name', ''),
+                            error=base_error,
+                            timestamp=timestamp,
+                            item_id=error_data.get('item_id')
+                        )
+                        state.agent_errors.append(error_entry)
+                    except:
+                        pass
+        
+        # Restore review flags
+        state.human_review_required = data.get('human_review_required', False)
+        state.review_reasons = data.get('review_reasons', [])
+        
+        # Restore additional data
+        state.metrics = data.get('metrics', {})
+        state.agent_outputs = data.get('agent_outputs', {})
+        state.skip_to_final_report = data.get('skip_to_final_report', False)
+        
+        return state
+    
     def __str__(self) -> str:
         duration = self.get_processing_duration()
         duration_str = f"{duration:.2f}s" if duration else "N/A"

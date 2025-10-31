@@ -5,8 +5,11 @@ from contextlib import contextmanager
 import dspy
 import os
 from dotenv import load_dotenv
+from guardrails.rate_limiter import get_limiter
 
 load_dotenv()
+
+_rate_limiter = get_limiter()
 
 class LLMConfigProvider(ABC):
     """Abstract interface for LLM configuration"""
@@ -36,9 +39,17 @@ class EnvironmentLLMConfig(LLMConfigProvider):
             'groq': 'GROQ_API_KEY',
             'openai': 'OPENAI_API_KEY',
             'anthropic': 'ANTHROPIC_API_KEY',
-            'together': 'TOGETHER_API_KEY'  # Added TogetherAI
+            'together': 'TOGETHER_API_KEY'
         }
-        return os.getenv(env_keys.get(provider.lower()))
+        
+        # Get the environment variable name
+        env_key = env_keys.get(provider.lower())
+        
+        # If provider not recognized, return None instead of calling os.getenv(None)
+        if env_key is None:
+            return None
+        
+        return os.getenv(env_key)
     
     def get_model_name(self, role: str) -> str:
         # Try environment first, fall back to defaults
@@ -49,13 +60,15 @@ class ConfigBasedLLMConfig(LLMConfigProvider):
     """Configuration provider that uses your settings config"""
     
     def __init__(self, config):
+        if config is None:
+            raise AttributeError("Config cannot be None")
         self.config = config
     
     def get_api_key(self, provider: str) -> Optional[str]:
         key_map = {
-            'groq': self.config.groq_api_key,
-            'openai': self.config.openai_api_key,
-            'together': getattr(self.config, 'together_api_key', None)  # Added TogetherAI
+            'groq': getattr(self.config, 'groq_api_key', None),
+            'openai': getattr(self.config, 'openai_api_key', None),
+            'together': getattr(self.config, 'together_api_key', None)
         }
         return key_map.get(provider.lower())
     
@@ -87,19 +100,22 @@ class LLMService:
         if not api_key:
             raise ValueError(f"No API key found for provider: {self._extract_provider(model_name)}")
         
-        # Handle TogetherAI specific configuration
+        provider = self._extract_provider(model_name)
+        
+        # Wrap model with rate limiting
         if self._extract_provider(model_name) == 'together':
-            # Based on Together AI docs: together_ai/model-name format
             actual_model_name = model_name.replace('together/', 'together_ai/')
-            # Add the required api_base for Together AI
-            self.models[name] = dspy.LM(
+            base_model = dspy.LM(
                 model=actual_model_name, 
                 api_key=api_key,
                 api_base="https://api.together.xyz/v1",
                 **kwargs
             )
         else:
-            self.models[name] = dspy.LM(model=model_name, api_key=api_key, **kwargs)
+            base_model = dspy.LM(model=model_name, api_key=api_key, **kwargs)
+        
+        # Wrap with rate limiting decorator
+        self.models[name] = self._wrap_with_rate_limit(base_model, provider)
         
         if self.default_name is None:
             self.default_name = name
@@ -200,7 +216,17 @@ class LLMService:
             }
             return provider_map.get(provider, provider)
         return 'groq'  # Default fallback
-
+    
+    def _wrap_with_rate_limit(self, model: dspy.LM, provider: str) -> dspy.LM:
+        """Wrap DSPy model with rate limiting"""
+        original_call = model.__call__
+        
+        @_rate_limiter.rate_limit(provider, estimate_tokens=True, max_retries=3)
+        def rate_limited_call(*args, **kwargs):
+            return original_call(*args, **kwargs)
+        
+        model.__call__ = rate_limited_call
+        return model
 # Factory functions for different use cases
 def create_llm_service_from_config(config) -> LLMService:
     """Create LLM service using your settings config"""

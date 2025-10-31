@@ -19,6 +19,7 @@ from services.tavily_client import TavilyService
 from datetime import datetime
 from workflow import create_workflow  # Your existing workflow
 import uuid
+from guardrails import validate_entity_input, ValidationError
 
 def setup_logging(config: BaseAgentConfig) -> LoggerService:
     log_level = getattr(logging, config.logging_level.upper())
@@ -127,13 +128,32 @@ class AdverseMediaSystem:
             brave_search_service=self.services['brave_search'])
 
     def process_entity(self, entity_name: str, entity_context: Optional[str] = None) -> Dict[str, Any]:
-        """Process a single entity through the LangGraph workflow - FIXED VERSION"""
+        """Process a single entity through the LangGraph workflow - WITH GUARDRAILS"""
         self.logger_service.log_info(f"Starting adverse media analysis for entity: {entity_name}", "ProcessEntity") 
+        
         try:
-            # FIXED: Create initial state as PURE DICT (no AdverseMediaState object)
+            # 🛡️ GUARDRAIL: Validate and sanitize inputs
+            validation_result = validate_entity_input(entity_name, entity_context)
+            if not validation_result.is_valid:
+                self.logger_service.log_error(
+                    f"Input validation failed: {validation_result.error_message}", 
+                    "InputValidation"
+                )
+                raise ValidationError(f"Invalid input: {validation_result.error_message}")
+            
+            # 🛡️ GUARDRAIL: Extract sanitized inputs
+            clean_entity_name = validation_result.sanitized_input['entity_name']
+            clean_entity_context = validation_result.sanitized_input['entity_context']
+            
+            # 🛡️ GUARDRAIL: Log any validation warnings
+            if validation_result.warnings:
+                for warning in validation_result.warnings:
+                    self.logger_service.log_warning(f"Input validation warning: {warning}", "InputValidation")
+            
+            # Create initial state as PURE DICT (using SANITIZED inputs)
             initial_state_dict = {
-                'entity_name': entity_name,
-                'user_input': entity_context or "",
+                'entity_name': clean_entity_name,  # ← CHANGED: use sanitized
+                'user_input': clean_entity_context or "",  # ← CHANGED: use sanitized
                 'workflow_id': str(uuid.uuid4()),
                 'created_at': datetime.now().isoformat(),
                 'updated_at': datetime.now().isoformat(),
@@ -155,17 +175,14 @@ class AdverseMediaSystem:
                 'strategies_attempted': [],
                 'skip_to_final_report': False,
                 'user_context': None,
-                # MISSING FIELDS - ADD THESE
                 'disambiguation_retry_count': 0,
                 'retry_count': 0,
                 'classified_articles': [],
                 'resolved_articles': [],
-                'classification_errors': 0,  # ← ADD THIS LINE
-                'conflict_resolution_error': None,  # ← ADD THIS LINE
-                'additional_context': None,  # ← ADD THIS LINE
-                'context_request': None,  
-    
-                # Optional but recommended
+                'classification_errors': 0,
+                'conflict_resolution_error': None,
+                'additional_context': None,
+                'context_request': None,
                 'classification_metrics': {},
                 'conflict_resolution_summary': {},
             }
@@ -176,15 +193,19 @@ class AdverseMediaSystem:
             final_state_dict = self.compiled_workflow.invoke(initial_state_dict)
             print(f"DEBUG: Workflow completed, result type: {type(final_state_dict)}")
 
-                # ADD THE DEBUG CODE HERE - RIGHT AFTER workflow.invoke():
+            # Debug logging
             print("\n=== DEBUG: WHERE ARE MY ARTICLES? ===")
             print(f"resolved_articles count: {len(final_state_dict.get('resolved_articles', []))}")
             print(f"classified_articles count: {len(final_state_dict.get('classified_articles', []))}")
             print(f"filtered_search_results count: {len(final_state_dict.get('filtered_search_results', []))}")
-            # Check the actual content
+            
             if final_state_dict.get('resolved_articles'):
                 print(f"✅ Found resolved_articles: {len(final_state_dict['resolved_articles'])}")
-                print(f"First article: {final_state_dict['resolved_articles'][0].get('classified_article', {}).get('article_title', 'NO TITLE')}")
+                first_article = final_state_dict['resolved_articles'][0]
+                if isinstance(first_article, dict):
+                    print(f"First article: {first_article.get('classified_article', {}).get('article_title', 'NO TITLE')}")
+                else:
+                    print(f"First article: MALFORMED (type: {type(first_article).__name__})")
             else:
                 print("❌ No resolved_articles found")
             if final_state_dict.get('classified_articles'):
@@ -193,11 +214,14 @@ class AdverseMediaSystem:
                 print("❌ No classified_articles found")
             print("=== END DEBUG ===\n")
             
-            # FIXED: Extract results directly from dict (no AdverseMediaState conversion)
+            # Extract results directly from dict
             results = self._extract_results_from_dict(final_state_dict)
-            self.logger_service.log_info(f"Adverse media analysis completed for {entity_name}", "ProcessEntity")
+            self.logger_service.log_info(f"Adverse media analysis completed for {clean_entity_name}", "ProcessEntity")
             return results     
             
+        except ValidationError as e:  # ← NEW: Catch validation errors specifically
+            self.logger_service.log_error(f"Validation failed for entity {entity_name}: {e}", "ProcessEntity")
+            raise
         except Exception as e:
             print(f"DEBUG: Exception type: {type(e)}")
             print(f"DEBUG: Exception: {e}")
@@ -206,17 +230,43 @@ class AdverseMediaSystem:
             self.logger_service.log_error(f"Workflow failed for entity {entity_name}: {e}", "ProcessEntity")
             raise
 
-    # NEW METHOD: Enhanced entity processing with context request handling
-    def process_entity_with_context_support(self, entity_name: str, entity_context: Optional[str] = None, 
-                                           additional_context: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-        """Enhanced entity processing with context request handling"""
+    def process_entity_with_context_support(
+        self, 
+        entity_name: str, 
+        entity_context: Optional[str] = None, 
+        additional_context: Optional[Dict[str, str]] = None
+    ) -> Dict[str, Any]:
+        """Enhanced entity processing with context request handling - WITH GUARDRAILS"""
         self.logger_service.log_info(f"Starting adverse media analysis for entity: {entity_name}", "ProcessEntity")
         
         try:
-            # Create initial state as PURE DICT
+            # 🛡️ GUARDRAIL: Validate and sanitize ALL inputs (including additional_context)
+            validation_result = validate_entity_input(
+                entity_name, 
+                entity_context, 
+                additional_context
+            )
+            if not validation_result.is_valid:
+                self.logger_service.log_error(
+                    f"Input validation failed: {validation_result.error_message}", 
+                    "InputValidation"
+                )
+                raise ValidationError(f"Invalid input: {validation_result.error_message}")
+            
+            # 🛡️ GUARDRAIL: Extract sanitized inputs
+            clean_entity_name = validation_result.sanitized_input['entity_name']
+            clean_entity_context = validation_result.sanitized_input['entity_context']
+            clean_additional_context = validation_result.sanitized_input['additional_context']
+            
+            # 🛡️ GUARDRAIL: Log any validation warnings
+            if validation_result.warnings:
+                for warning in validation_result.warnings:
+                    self.logger_service.log_warning(f"Input validation warning: {warning}", "InputValidation")
+            
+            # Create initial state as PURE DICT (using SANITIZED inputs)
             initial_state_dict = {
-                'entity_name': entity_name,
-                'user_input': entity_context or "",
+                'entity_name': clean_entity_name,  # ← CHANGED: use sanitized
+                'user_input': clean_entity_context or "",  # ← CHANGED: use sanitized
                 'workflow_id': str(uuid.uuid4()),
                 'created_at': datetime.now().isoformat(),
                 'updated_at': datetime.now().isoformat(),
@@ -251,11 +301,11 @@ class AdverseMediaSystem:
                 'resolved_articles': [],
                 'classification_metrics': {},
                 'conflict_resolution_summary': {},
-                'classification_errors': 0,  # ← ADD THIS LINE
-                'conflict_resolution_error': None,  # ← ADD THIS LINE
+                'classification_errors': 0,
+                'conflict_resolution_error': None,
                 
-                # NEW: Add additional context if provided
-                'additional_context': additional_context,
+                # Context fields (using SANITIZED additional_context)
+                'additional_context': clean_additional_context,  # ← CHANGED: use sanitized
                 'context_request': None,
             }
             
@@ -265,15 +315,19 @@ class AdverseMediaSystem:
             final_state_dict = self.compiled_workflow.invoke(initial_state_dict)
             print(f"DEBUG: Workflow completed, result type: {type(final_state_dict)}")
 
-                # ADD THE DEBUG CODE HERE - RIGHT AFTER workflow.invoke():
+            # Debug logging
             print("\n=== DEBUG: WHERE ARE MY ARTICLES? ===")
             print(f"resolved_articles count: {len(final_state_dict.get('resolved_articles', []))}")
             print(f"classified_articles count: {len(final_state_dict.get('classified_articles', []))}")
             print(f"filtered_search_results count: {len(final_state_dict.get('filtered_search_results', []))}")
-            # Check the actual content
+            
             if final_state_dict.get('resolved_articles'):
                 print(f"✅ Found resolved_articles: {len(final_state_dict['resolved_articles'])}")
-                print(f"First article: {final_state_dict['resolved_articles'][0].get('classified_article', {}).get('article_title', 'NO TITLE')}")
+                first_article = final_state_dict['resolved_articles'][0]
+                if isinstance(first_article, dict):
+                    print(f"First article: {first_article.get('classified_article', {}).get('article_title', 'NO TITLE')}")
+                else:
+                    print(f"First article: MALFORMED (type: {type(first_article).__name__})")
             else:
                 print("❌ No resolved_articles found")
             if final_state_dict.get('classified_articles'):
@@ -284,9 +338,12 @@ class AdverseMediaSystem:
             
             # Extract results with context request handling
             results = self._extract_results_with_context_support(final_state_dict)
-            self.logger_service.log_info(f"Adverse media analysis completed for {entity_name}", "ProcessEntity")
+            self.logger_service.log_info(f"Adverse media analysis completed for {clean_entity_name}", "ProcessEntity")
             return results
             
+        except ValidationError as e:  # ← NEW: Catch validation errors specifically
+            self.logger_service.log_error(f"Validation failed for entity {entity_name}: {e}", "ProcessEntity")
+            raise
         except Exception as e:
             print(f"DEBUG: Exception type: {type(e)}")
             print(f"DEBUG: Exception: {e}")
@@ -294,6 +351,7 @@ class AdverseMediaSystem:
             traceback.print_exc()
             self.logger_service.log_error(f"Workflow failed for entity {entity_name}: {e}", "ProcessEntity")
             raise
+
 
     # NEW METHOD: Enhanced result extraction with context request support
     def _extract_results_with_context_support(self, final_state_dict: Dict[str, Any]) -> Dict[str, Any]:
@@ -421,16 +479,25 @@ class AdverseMediaSystem:
             status = "COMPLETED"
         
         # FIXED: Extract resolved articles with proper nested structure handling
+
         resolved_articles = final_state_dict.get('resolved_articles', [])
-        
-        # DEBUG: Print actual structure
+
         print(f"\n=== RESOLVED ARTICLES DEBUG ===")
         print(f"Total resolved articles: {len(resolved_articles)}")
+
         if resolved_articles:
-            print(f"First article keys: {list(resolved_articles[0].keys())}")
-            if 'classified_article' in resolved_articles[0]:
-                print(f"Classified article keys: {list(resolved_articles[0]['classified_article'].keys())}")
+            first_article = resolved_articles[0]
+            if isinstance(first_article, dict):
+                print(f"First article keys: {list(first_article.keys())}")
+                if 'classified_article' in first_article and isinstance(first_article['classified_article'], dict):
+                    print(f"Classified article keys: {list(first_article['classified_article'].keys())}")
+                else:
+                    print("⚠️ Classified article missing or malformed.")
+            else:
+                print(f"⚠️ First article is malformed (type: {type(first_article).__name__})")
+
         print("=== END DEBUG ===\n")
+
         
         # Extract key information from dict
         results = {
@@ -556,6 +623,14 @@ def main():
                         entity, args.context, additional_context
                     )
                     results.append(result)
+                except ValidationError as e:  # ← NEW: Catch validation errors
+                    print(f"❌ Validation Error for '{entity}': {e}")
+                    results.append({
+                        "entity_name": entity,
+                        "status": "VALIDATION_FAILED",
+                        "error": str(e),
+                        "final_assessment": None
+                    })
                 except Exception as e:
                     results.append({
                         "entity_name": entity,
@@ -576,7 +651,6 @@ def main():
             print(f"Results saved to {args.output}")
         else:
             # Enhanced output with context request handling
-                        # Enhanced output with context request handling
             for result in results:
                 entity = result['entity_name']
                 status = result['status']
@@ -595,8 +669,7 @@ def main():
                         print(f"DEBUG: First article structure: {type(resolved_articles[0])}")
                         print(f"DEBUG: First article keys: {list(resolved_articles[0].keys()) if isinstance(resolved_articles[0], dict) else 'Not a dict'}")
                     
-                    # FIXED: Count adverse articles with proper nested structure handling
-                                        # FIXED: Count adverse articles - check top level first
+                    # FIXED: Count adverse articles - check top level first
                     adverse_count = 0
                     for article in resolved_articles:
                         if isinstance(article, dict):
@@ -645,6 +718,8 @@ def main():
                     
                 elif status == "MANUAL_REVIEW":
                     print("⚠ Requires manual review")
+                elif status == "VALIDATION_FAILED":  # ← NEW: Handle validation failed status
+                    print(f"✗ Validation failed: {result.get('error', 'Unknown validation error')}")
                 elif status == "FAILED":
                     print(f"✗ Processing failed: {result.get('error', 'Unknown error')}")
                 
@@ -654,7 +729,10 @@ def main():
                         print(f"Summary: {assessment['assessment_summary']}")
 
         return 0
-        
+    
+    except ValidationError as e:  # ← NEW: Catch validation errors at top level
+        print(f"❌ Validation Error: {e}")
+        return 1
     except Exception as e:
         print(f"Error: {e}")
         return 1

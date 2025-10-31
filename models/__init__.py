@@ -3,7 +3,7 @@
 # Expose all model classes for easier imports
 from .entity import EntityContext, EntityCandidate, DisambiguationResult
 from .search import SearchResult
-from .classification import LLMClassificationDetails
+#from .classification import LLMClassificationDetails
 from .conflict import ConflictSeverity, ResolutionMethod
 from .results import ClassifiedArticleResult, ResolvedArticleResult
 
