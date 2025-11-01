@@ -9,7 +9,7 @@
 
 A production-ready multi-agent system that automates adverse media screening for KYC/AML compliance. Four specialized AI agents work together to identify entities, search for relevant articles, classify them against FATF taxonomy, and resolve conflicts—delivering accurate, auditable results in 45-90 seconds.
 
-📄 **[Read the Full Technical Publication →](https://app.readytensor.ai/publications/multi-agent-adverse-media-screening-system-GR0KE7L8SCMC)**
+📄 **[Read the Full Technical Publication →](https://app.readytensor.ai/publications/production-ready-multi-agent-adverse-media-screening-system-IjNOk19KlIYH)**
 
 ---
 
@@ -289,6 +289,13 @@ TOGETHER_AI: 60 requests/min
 BRAVE_SEARCH: 1 request/sec, 2K monthly
 TAVILY: 1K requests/month
 ```
+
+---
+
+## 📚 Documentation
+
+- **[Module 3 - Production Implementation](https://app.readytensor.ai/publications/production-ready-multi-agent-adverse-media-screening-system-IjNOk19KlIYH)** - Testing, Security Guardrails, and User Interface
+- **[Module 2 - Agent Architecture](https://app.readytensor.ai/publications/multi-agent-adverse-media-screening-system-GR0KE7L8SCMC)** - Core agent design, workflows, and methodology
 
 ---
 
